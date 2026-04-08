@@ -4,18 +4,17 @@
 
 ## Scale CFP data
 
-Once logged in, download data from:
+The data will be pulled live from the feed, but you must have rights to
+view it. Log in as an adminstrative user in the webUI, then look at the
+cookies for the site, there will only be one, copy that (`name=value`).
 
-[https://www.socallinuxexpo.org/scale/22x/demographics.csv](https://www.socallinuxexpo.org/scale/22x/demographics.csv)
-
-But change `22x` to the desired year.
-
-Then run [diversity_reports.rb](src/diversity_reports.rb) on it and stick it in
-the spreadsheet:
+Then run the script to fetch, parse, and analyze the data:
 
 ```bash
-diversity_reports.rb <file>
+./src/diversity_reports.rb --input-type cfp -C <cookie> <year>
 ```
+
+Where `<year>` is, e.g., "23x".
 
 ## Attendee Data
 

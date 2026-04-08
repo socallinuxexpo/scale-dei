@@ -3,6 +3,8 @@
 require 'csv'
 require 'logger'
 require 'optparse'
+require 'net/http'
+require 'json'
 
 ALL_DEMO_TYPES = [
   'gender',
@@ -75,20 +77,21 @@ def parse_cfp_data(
   demo_data, results, possible_values, global_totals, demo_types, logger
 )
   demo_data.each do |entry|
+    status = entry['session_state']
     global_totals['submissions'] += 1
-    global_totals['accepts'] += 1 if %w{Accepted Hold}.include?(entry[:status])
+    global_totals['accepts'] += 1 if %w{Confirmed Declined}.include?(status)
     demo_types.each do |type|
-      value = entry[type.to_sym].to_s.downcase
+      value = entry["speaker_#{type}"].to_s.downcase
       value = 'no response' if value.empty?
       possible_values[type].add(value)
-      logger.debug("Logging a #{type}/#{value}/#{entry[:status]}")
+      logger.debug("Logging a #{type}/#{value}/#{status}")
 
-      if %w{Accepted Hold}.include?(entry[:status])
+      if %w{Confirmed Declined}.include?(status)
         results['accepts'][type][value] += 1
-      elsif ['Rejected', ''].include?(entry[:status])
+      elsif ['Rejected', ''].include?(status)
         results['rejects'][type][value] += 1
       else
-        raise "Got unexpected status: '#{entry[:status]}' for #{entry}"
+        raise "Got unexpected status: '#{status}' for #{entry}"
       end
       results['totals'][type][value] += 1
     end
@@ -129,28 +132,30 @@ def get_calculated_cfp_data(data, type, possible_values, global_totals, logger)
   %w{accept_rate submission_pct accept_pct}.each do |k|
     results[k] = {}
   end
+  logger.debug("Crunching numbers for #{type}")
+  logger.debug("global totals: #{global_totals}")
   possible_values.each do |value|
-    logger.debug("Crunching numbers for #{type}/#{value}")
+    logger.debug("  -> crunching: #{value}")
 
     # For each value, calculate...
 
     # Acceptance rate for this value (i.e. x% of submissions by women
     # were accepted)
     results['accept_rate'][value] = (
-        (data['accepts'][type][value].to_f / data['totals'][type][value]) * 100
-      ).round(1)
+      (data['accepts'][type][value].to_f / data['totals'][type][value]) * 100
+    ).round(1)
 
     # % Submissions of total (i.e. of all submissions how many were from
     # non-binary folks)
     results['submission_pct'][value] = (
-        (data['totals'][type][value].to_f / global_totals['submissions']) * 100
-      ).round(1)
+      (data['totals'][type][value].to_f / global_totals['submissions']) * 100
+    ).round(1)
 
-    # % Acceptabes of total (i.e. of all accepted submissions, how many
+    # % Acceptances of total (i.e. of all accepted submissions, how many
     # were from men)
     results['accept_pct'][value] = (
-        (data['accepts'][type][value].to_f / global_totals['accepts']) * 100
-      ).round(1)
+      (data['accepts'][type][value].to_f / global_totals['accepts']) * 100
+    ).round(1)
   end
   results
 end
@@ -219,7 +224,7 @@ def gen_cfp_output(
   %w{accept_rate submission_pct accept_pct}.each do |calc|
     static_fields.each do |value|
       fields << "#{calc}:#{value}"
-      values << calculated_data[calc][value]
+      values << (calculated_data[calc][value] || 0)
     end
   end
 
@@ -248,6 +253,30 @@ def munge_fields_for_reg!(preferred, type)
   preferred.map! do |x|
     x == '55+' ? '55 and up' : x.gsub('-', ' to ')
   end
+end
+
+CFP_BASE_URL = 'https://www.socallinuxexpo.org/scale/feed/demographics'.freeze
+def fetch_live_cfp_data(year, cookie, logger)
+  url = "#{CFP_BASE_URL}/#{year}?_format=json"
+  page = 0
+  rows = []
+  uri = URI(url)
+  Net::HTTP.start(uri.host, uri.port, :use_ssl => true) do |http|
+    loop do
+      uri = URI("#{url}&page=#{page}")
+      puts "url is #{uri}"
+      logger.debug("Getting page #{page}")
+      request = Net::HTTP::Get.new(uri)
+      request['Cookie'] = cookie
+      response = http.request(request)
+      res = JSON.parse(response.body)
+      rows += res['rows']
+      break if res['pager']['total_pages'] == page
+
+      page += 1
+    end
+  end
+  rows
 end
 
 logger = Logger.new($stdout)
@@ -304,16 +333,38 @@ OptionParser.new do |opts|
   ) do |f|
     options[:totals_csv] = f
   end
+
+  opts.on(
+    '-C',
+    '--cfp-session-cookie DATA',
+    'CFP session cookie on key=value format',
+  ) do |c|
+    options[:cfp_session_cookie] = c
+  end
 end.parse!
 
-filename = ARGV.pop
-raise 'Need to specify a file' unless filename
+filename_or_year = ARGV.pop
+raise 'Need to specify a filename (reg) or year (cfp)' unless filename_or_year
 
 if options[:input_type] == 'reg' && !options[:totals_csv]
   raise 'Need to specify -T'
 end
 
-demo_data = CSV.table(filename)
+if options[:input_type] == 'cfp'
+  unless options[:cfp_session_cookie]
+    logger.error('Cookie is required...')
+    exit 1
+  end
+  unless filename_or_year
+    logger.error('Year is required...')
+    exit 1
+  end
+  demo_data = fetch_live_cfp_data(
+    filename_or_year, options[:cfp_session_cookie], logger
+  )
+else
+  demo_data = CSV.table(filename_or_year)
+end
 
 results = {}
 possible_values = {}
