@@ -264,7 +264,6 @@ def fetch_live_cfp_data(year, cookie, logger)
   Net::HTTP.start(uri.host, uri.port, :use_ssl => true) do |http|
     loop do
       uri = URI("#{url}&page=#{page}")
-      puts "url is #{uri}"
       logger.debug("Getting page #{page}")
       request = Net::HTTP::Get.new(uri)
       request['Cookie'] = cookie
